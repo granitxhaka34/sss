@@ -14,6 +14,7 @@ Claude Code Routines 예약 실행:
 import re
 import time
 import json
+import traceback
 import requests
 import pandas as pd
 from collections import Counter
@@ -475,7 +476,8 @@ def get_existing_links(spreadsheet, sheet_name: str) -> set:
     return links
 
 
-def upload(spreadsheet, sheet_name: str, df: pd.DataFrame) -> None:
+def upload(spreadsheet, sheet_name: str, df: pd.DataFrame) -> int:
+    """시트에 업로드하고 신규 수집 건수를 반환한다."""
     ws            = spreadsheet.worksheet(sheet_name)
     cutoff        = (pd.Timestamp.today() - pd.Timedelta(days=7)).strftime("%Y-%m-%d")
     expected_cols = df.columns.tolist()
@@ -510,51 +512,74 @@ def upload(spreadsheet, sheet_name: str, df: pd.DataFrame) -> None:
         ws.update(all_data, 'B1', value_input_option='USER_ENTERED')
     except TypeError:
         ws.update('B1', all_data, value_input_option='USER_ENTERED')
-    print(f"  [{sheet_name}] 총 {len(all_data)-1}건 (신규 {len(df)}건) 업로드 완료\n")
+
+    new_count = len(df)
+    print(f"  [{sheet_name}] 총 {len(all_data)-1}건 (신규 {new_count}건) 업로드 완료\n")
+    return new_count
 
 
 # ── 메인 실행 ────────────────────────────────────────────
 
 def main():
-    gc          = gspread.service_account(filename=SERVICE_ACCT_FILE)
-    spreadsheet = gc.open_by_key(SPREADSHEET_ID)
+    try:
+        gc          = gspread.service_account(filename=SERVICE_ACCT_FILE)
+        spreadsheet = gc.open_by_key(SPREADSHEET_ID)
 
-    # 기존 수집 링크 로드 (재수집 방지)
-    print("기존 수집 링크 로드 중...")
-    existing_bmw    = get_existing_links(spreadsheet, "고객사 (BMW)")
-    existing_comp   = get_existing_links(spreadsheet, "경쟁사")
-    existing_market = get_existing_links(spreadsheet, "Market (수입차)")
-    print(f"  고객사: {len(existing_bmw)}건 / 경쟁사: {len(existing_comp)}건 / Market: {len(existing_market)}건\n")
+        # 기존 수집 링크 로드 (재수집 방지)
+        print("기존 수집 링크 로드 중...")
+        existing_bmw    = get_existing_links(spreadsheet, "고객사 (BMW)")
+        existing_comp   = get_existing_links(spreadsheet, "경쟁사")
+        existing_market = get_existing_links(spreadsheet, "Market (수입차)")
+        print(f"  고객사: {len(existing_bmw)}건 / 경쟁사: {len(existing_comp)}건 / Market: {len(existing_market)}건\n")
 
-    # 1. 고객사 (BMW)
-    print("=" * 60)
-    print("1/3  고객사 (BMW) 수집 시작")
-    print("=" * 60)
-    df_bmw = crawl_sheet(SHEET_CONFIG["고객사 (BMW)"], max_total=PER_SHEET_MAX,
-                         delay=DELAY, body_delay=BODY_DELAY,
-                         initial_seen=existing_bmw)
-    upload(spreadsheet, "고객사 (BMW)", df_bmw)
+        # 1. 고객사 (BMW)
+        print("=" * 60)
+        print("1/3  고객사 (BMW) 수집 시작")
+        print("=" * 60)
+        df_bmw = crawl_sheet(SHEET_CONFIG["고객사 (BMW)"], max_total=PER_SHEET_MAX,
+                             delay=DELAY, body_delay=BODY_DELAY,
+                             initial_seen=existing_bmw)
+        new_bmw = upload(spreadsheet, "고객사 (BMW)", df_bmw)
 
-    # 2. 경쟁사
-    print("=" * 60)
-    print("2/3  경쟁사 수집 시작  (브랜드별 최대 %d건 / 전체 최대 %d건)" % (PER_BRAND_MAX, PER_SHEET_MAX))
-    print("=" * 60)
-    df_comp = crawl_competitor_sheet(BRAND_GROUPS, per_brand=PER_BRAND_MAX, max_total=PER_SHEET_MAX,
-                                      delay=DELAY, body_delay=BODY_DELAY,
-                                      initial_seen=existing_comp)
-    upload(spreadsheet, "경쟁사", df_comp)
+        # 2. 경쟁사
+        print("=" * 60)
+        print("2/3  경쟁사 수집 시작  (브랜드별 최대 %d건 / 전체 최대 %d건)" % (PER_BRAND_MAX, PER_SHEET_MAX))
+        print("=" * 60)
+        df_comp = crawl_competitor_sheet(BRAND_GROUPS, per_brand=PER_BRAND_MAX, max_total=PER_SHEET_MAX,
+                                          delay=DELAY, body_delay=BODY_DELAY,
+                                          initial_seen=existing_comp)
+        new_comp = upload(spreadsheet, "경쟁사", df_comp)
 
-    # 3. Market (수입차)
-    print("=" * 60)
-    print("3/3  Market (수입차) 수집 시작")
-    print("=" * 60)
-    df_market = crawl_sheet(SHEET_CONFIG["Market (수입차)"], max_total=PER_SHEET_MAX,
-                            delay=DELAY, body_delay=BODY_DELAY,
-                            initial_seen=existing_market)
-    upload(spreadsheet, "Market (수입차)", df_market)
+        # 3. Market (수입차)
+        print("=" * 60)
+        print("3/3  Market (수입차) 수집 시작")
+        print("=" * 60)
+        df_market = crawl_sheet(SHEET_CONFIG["Market (수입차)"], max_total=PER_SHEET_MAX,
+                                delay=DELAY, body_delay=BODY_DELAY,
+                                initial_seen=existing_market)
+        new_market = upload(spreadsheet, "Market (수입차)", df_market)
 
-    print("전체 수집 및 업로드 완료!")
-    print(f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}")
+        # ── 최종 요약 ──────────────────────────────────────
+        today = _date.today().strftime("%Y-%m-%d")
+        print("\n" + "=" * 60)
+        print(f"  수집 완료 요약  ({today})")
+        print("=" * 60)
+        print(f"  {'시트':<20} {'신규 수집':>8}건")
+        print(f"  {'-'*30}")
+        print(f"  {'고객사 (BMW)':<20} {new_bmw:>8}건")
+        print(f"  {'경쟁사':<20} {new_comp:>8}건")
+        print(f"  {'Market (수입차)':<20} {new_market:>8}건")
+        print(f"  {'-'*30}")
+        print(f"  {'합계':<20} {new_bmw + new_comp + new_market:>8}건")
+        print("=" * 60)
+        print(f"\n  스프레드시트: https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}")
+
+    except Exception:
+        print("\n" + "=" * 60)
+        print("  [오류 발생] 전체 오류 메시지:")
+        print("=" * 60)
+        traceback.print_exc()
+        raise
 
 
 if __name__ == "__main__":
