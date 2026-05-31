@@ -1,0 +1,46 @@
+name: 네이버 뉴스 일일 수집
+
+on:
+  schedule:
+    # UTC 00:00 = KST 09:00 매일 실행
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '테스트 실행 (업로드 건너뜀)'
+        required: false
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+
+jobs:
+  crawl-and-upload:
+    name: 뉴스 수집 및 Google Sheets 업로드
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: 코드 체크아웃
+        uses: actions/checkout@v4
+
+      - name: Python 설치
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 의존성 설치
+        run: pip install -r requirements.txt
+
+      - name: Google 서비스 계정 파일 생성
+        run: echo '${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}' > service_account.json
+
+      - name: 네이버 뉴스 크롤러 실행
+        run: python naver_news_crawler.py
+        env:
+          PYTHONUNBUFFERED: '1'
+          PYTHONIOENCODING: 'utf-8'
+
+      - name: 서비스 계정 파일 삭제
+        if: always()
+        run: rm -f service_account.json

@@ -12,8 +12,10 @@ Claude Code Routines 예약 실행:
 """
 
 import re
+import sys
 import time
 import json
+import traceback
 import requests
 import pandas as pd
 from collections import Counter
@@ -510,51 +512,103 @@ def upload(spreadsheet, sheet_name: str, df: pd.DataFrame) -> None:
         ws.update(all_data, 'B1', value_input_option='USER_ENTERED')
     except TypeError:
         ws.update('B1', all_data, value_input_option='USER_ENTERED')
-    print(f"  [{sheet_name}] 총 {len(all_data)-1}건 (신규 {len(df)}건) 업로드 완료\n")
+    new_count = len(df)
+    print(f"  [{sheet_name}] 총 {len(all_data)-1}건 (신규 {new_count}건) 업로드 완료\n")
+    return new_count
 
 
 # ── 메인 실행 ────────────────────────────────────────────
 
 def main():
-    gc          = gspread.service_account(filename=SERVICE_ACCT_FILE)
-    spreadsheet = gc.open_by_key(SPREADSHEET_ID)
+    summary: dict[str, int] = {}
+    run_date = _date.today().strftime("%Y-%m-%d")
+    errors: list[str] = []
 
-    # 기존 수집 링크 로드 (재수집 방지)
-    print("기존 수집 링크 로드 중...")
-    existing_bmw    = get_existing_links(spreadsheet, "고객사 (BMW)")
-    existing_comp   = get_existing_links(spreadsheet, "경쟁사")
-    existing_market = get_existing_links(spreadsheet, "Market (수입차)")
-    print(f"  고객사: {len(existing_bmw)}건 / 경쟁사: {len(existing_comp)}건 / Market: {len(existing_market)}건\n")
+    try:
+        gc          = gspread.service_account(filename=SERVICE_ACCT_FILE)
+        spreadsheet = gc.open_by_key(SPREADSHEET_ID)
 
-    # 1. 고객사 (BMW)
-    print("=" * 60)
-    print("1/3  고객사 (BMW) 수집 시작")
-    print("=" * 60)
-    df_bmw = crawl_sheet(SHEET_CONFIG["고객사 (BMW)"], max_total=PER_SHEET_MAX,
-                         delay=DELAY, body_delay=BODY_DELAY,
-                         initial_seen=existing_bmw)
-    upload(spreadsheet, "고객사 (BMW)", df_bmw)
+        # 기존 수집 링크 로드 (재수집 방지)
+        print("기존 수집 링크 로드 중...")
+        existing_bmw    = get_existing_links(spreadsheet, "고객사 (BMW)")
+        existing_comp   = get_existing_links(spreadsheet, "경쟁사")
+        existing_market = get_existing_links(spreadsheet, "Market (수입차)")
+        print(f"  고객사: {len(existing_bmw)}건 / 경쟁사: {len(existing_comp)}건 / Market: {len(existing_market)}건\n")
 
-    # 2. 경쟁사
-    print("=" * 60)
-    print("2/3  경쟁사 수집 시작  (브랜드별 최대 %d건 / 전체 최대 %d건)" % (PER_BRAND_MAX, PER_SHEET_MAX))
-    print("=" * 60)
-    df_comp = crawl_competitor_sheet(BRAND_GROUPS, per_brand=PER_BRAND_MAX, max_total=PER_SHEET_MAX,
-                                      delay=DELAY, body_delay=BODY_DELAY,
-                                      initial_seen=existing_comp)
-    upload(spreadsheet, "경쟁사", df_comp)
+        # 1. 고객사 (BMW)
+        print("=" * 60)
+        print("1/3  고객사 (BMW) 수집 시작")
+        print("=" * 60)
+        try:
+            df_bmw = crawl_sheet(SHEET_CONFIG["고객사 (BMW)"], max_total=PER_SHEET_MAX,
+                                 delay=DELAY, body_delay=BODY_DELAY,
+                                 initial_seen=existing_bmw)
+            summary["고객사 (BMW)"] = upload(spreadsheet, "고객사 (BMW)", df_bmw)
+        except Exception:
+            msg = traceback.format_exc()
+            errors.append(f"[고객사 (BMW)] 오류:\n{msg}")
+            print(msg, file=sys.stderr)
+            summary["고객사 (BMW)"] = -1
 
-    # 3. Market (수입차)
-    print("=" * 60)
-    print("3/3  Market (수입차) 수집 시작")
-    print("=" * 60)
-    df_market = crawl_sheet(SHEET_CONFIG["Market (수입차)"], max_total=PER_SHEET_MAX,
-                            delay=DELAY, body_delay=BODY_DELAY,
-                            initial_seen=existing_market)
-    upload(spreadsheet, "Market (수입차)", df_market)
+        # 2. 경쟁사
+        print("=" * 60)
+        print("2/3  경쟁사 수집 시작  (브랜드별 최대 %d건 / 전체 최대 %d건)" % (PER_BRAND_MAX, PER_SHEET_MAX))
+        print("=" * 60)
+        try:
+            df_comp = crawl_competitor_sheet(BRAND_GROUPS, per_brand=PER_BRAND_MAX, max_total=PER_SHEET_MAX,
+                                              delay=DELAY, body_delay=BODY_DELAY,
+                                              initial_seen=existing_comp)
+            summary["경쟁사"] = upload(spreadsheet, "경쟁사", df_comp)
+        except Exception:
+            msg = traceback.format_exc()
+            errors.append(f"[경쟁사] 오류:\n{msg}")
+            print(msg, file=sys.stderr)
+            summary["경쟁사"] = -1
 
-    print("전체 수집 및 업로드 완료!")
-    print(f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}")
+        # 3. Market (수입차)
+        print("=" * 60)
+        print("3/3  Market (수입차) 수집 시작")
+        print("=" * 60)
+        try:
+            df_market = crawl_sheet(SHEET_CONFIG["Market (수입차)"], max_total=PER_SHEET_MAX,
+                                    delay=DELAY, body_delay=BODY_DELAY,
+                                    initial_seen=existing_market)
+            summary["Market (수입차)"] = upload(spreadsheet, "Market (수입차)", df_market)
+        except Exception:
+            msg = traceback.format_exc()
+            errors.append(f"[Market (수입차)] 오류:\n{msg}")
+            print(msg, file=sys.stderr)
+            summary["Market (수입차)"] = -1
+
+    except Exception:
+        print("\n[치명적 오류] 초기화 단계에서 예외 발생:", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        sys.exit(1)
+
+    # ── 최종 요약 ──────────────────────────────────────────
+    print()
+    print("=" * 60)
+    print(f"  신규 수집 요약  ({run_date})")
+    print("=" * 60)
+    total = 0
+    for sheet, count in summary.items():
+        if count < 0:
+            status = "오류 발생"
+        else:
+            status = f"{count:>3}건"
+            total += count
+        print(f"  {sheet:<22} {status}")
+    print("-" * 60)
+    print(f"  {'합계':<22} {total:>3}건")
+    print("=" * 60)
+    print(f"  스프레드시트: https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}")
+    print("=" * 60)
+
+    if errors:
+        print(f"\n[오류 상세 — {len(errors)}개 시트에서 오류 발생]", file=sys.stderr)
+        for err in errors:
+            print(err, file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
